@@ -1,0 +1,4 @@
+crm_id,company,segment,fact,source
+toy-001,Маяк Демо,toys,в демонстрационном каталоге указаны настольные игры,synthetic:catalog-001
+toy-002,Ладья Демо,toys,компания тестирует новый ассортимент,
+demo-003,Орбита Демо,sports,,
