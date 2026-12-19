@@ -8,6 +8,7 @@ from uuid import uuid4
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 
+from dossier import contact_is_blocked
 from email_adapter import read_config, submit
 from inbound_email import load_reply
 from leadweave import open_db, show_draft
@@ -282,8 +283,14 @@ def smtp_email(db, key, profile):
         ).fetchone()
         if step is None or step["state"] != "dispatching":
             raise ValueError("Step is not eligible for SMTP submission")
-        if stop_reason(db, draft_id, crm_id):
+        address = profile["recipients"][crm_id]
+        blocked = contact_is_blocked(db, crm_id, "email", address)
+        if blocked or stop_reason(db, draft_id, crm_id):
             update_step(db, key, "cancelled")
+            db.execute(
+                """UPDATE outreach_steps SET state='cancelled'
+                   WHERE draft_id=? AND crm_id=? AND state='queued'""", (draft_id, crm_id)
+            )
             return "cancelled"
         message_id = f"<{uuid4().hex}@leadweave.test>"
         previous = db.execute(

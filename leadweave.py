@@ -8,8 +8,12 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
+from dossier import SCHEMA as DOSSIER_SCHEMA
+from dossier import candidate_record, choose_evidence, parse_dossier, save_dossier
+
 
 FIELDS = ("crm_id", "company", "segment", "fact", "source")
+OPTIONAL_FIELDS = {"facts_json", "contacts_json"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS candidates (
     crm_id TEXT PRIMARY KEY NOT NULL,
@@ -40,7 +44,7 @@ def open_db(path):
     try:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + DOSSIER_SCHEMA)
     except sqlite3.Error:
         db.close()
         raise
@@ -52,18 +56,25 @@ def import_csv(db, path):
     incoming = {}
     with Path(path).open(encoding="utf-8-sig", newline="") as file:
         reader = csv.DictReader(file)
-        if reader.fieldnames is None or sorted(reader.fieldnames) != sorted(FIELDS):
-            raise ValueError(f"CSV fields must be exactly {', '.join(FIELDS)}")
+        fields = reader.fieldnames or []
+        if (len(fields) != len(set(fields)) or not set(FIELDS) <= set(fields)
+                or set(fields) - set(FIELDS) - OPTIONAL_FIELDS):
+            raise ValueError(f"CSV requires {', '.join(FIELDS)} and accepts facts_json, contacts_json")
         for raw in reader:
-            if None in raw or any(raw[field] is None for field in FIELDS):
+            if None in raw or any(raw[field] is None for field in fields):
                 raise ValueError(f"Invalid columns at CSV line {reader.line_num}")
             row = tuple(raw[field].strip() for field in FIELDS)
             lead_id, company, segment, fact, source = row
             if not (lead_id and company and segment):
                 raise ValueError(f"crm_id, company and segment are required at line {reader.line_num}")
-            if lead_id in incoming and incoming[lead_id] != row:
+            try:
+                facts, contacts = parse_dossier(raw)
+            except ValueError as error:
+                raise ValueError(f"Invalid dossier at CSV line {reader.line_num}: {error}") from error
+            record = row, facts, contacts
+            if lead_id in incoming and incoming[lead_id] != record:
                 raise ValueError(f"Conflicting rows for CRM ID {lead_id}")
-            incoming[lead_id] = row
+            incoming[lead_id] = record
     if not incoming:
         raise ValueError("CSV contains no leads")
     with db:
@@ -72,8 +83,10 @@ def import_csv(db, path):
                VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(crm_id) DO UPDATE SET company=excluded.company,
                  segment=excluded.segment, fact=excluded.fact, source=excluded.source""",
-            incoming.values(),
+            (row for row, _, _ in incoming.values()),
         )
+        for crm_id, (_, facts, contacts) in incoming.items():
+            save_dossier(db, crm_id, facts, contacts)
     return {"imported": len(incoming)}
 
 
@@ -84,10 +97,11 @@ def review(db, segment=None):
         rows = db.execute(
             "SELECT * FROM candidates WHERE segment=? ORDER BY crm_id", (segment,)
         ).fetchall()
+    candidates = [candidate_record(db, row) for row in rows]
     return {
-        "total": len(rows),
-        "with_evidence": sum(bool(row["fact"] and row["source"]) for row in rows),
-        "candidates": [dict(row) for row in rows],
+        "total": len(candidates),
+        "with_evidence": sum(choose_evidence(candidate) is not None for candidate in candidates),
+        "candidates": candidates,
     }
 
 
@@ -106,7 +120,7 @@ def publish_list(db, name, lead_ids):
             lead = db.execute("SELECT * FROM candidates WHERE crm_id=?", (lead_id,)).fetchone()
             if lead is None:
                 raise ValueError(f"Unknown CRM ID {lead_id}")
-            snapshot.append(dict(lead))
+            snapshot.append(candidate_record(db, lead))
         version = db.execute(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM list_versions WHERE list_name=?",
             (name,),
@@ -119,9 +133,10 @@ def publish_list(db, name, lead_ids):
 
 
 def draft_message(lead, offer):
-    fact = lead["fact"] if lead["fact"] and lead["source"] else None
-    if fact:
-        body = f"Здравствуйте! По данным о вашей компании: {fact.rstrip(".!?")}."
+    evidence = choose_evidence(lead)
+    if evidence:
+        fact = evidence["fact"].rstrip(".!?")
+        body = f"Здравствуйте! По данным о вашей компании: {fact}."
     else:
         body = "Здравствуйте!"
     body += f" Хотим предложить: {offer}. Если актуально, можем обсудить детали."
@@ -129,7 +144,7 @@ def draft_message(lead, offer):
         "crm_id": lead["crm_id"],
         "company": lead["company"],
         "text": body,
-        "evidence": {"fact": fact, "source": lead["source"]} if fact else None,
+        "evidence": evidence,
     }
 
 
