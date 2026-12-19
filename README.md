@@ -14,6 +14,7 @@ LeadWeave AI — проект веб-платформы для персонал�
 
 - [Локальный мини-MVP и команды проверки](docs/local-mini-mvp.md)
 - [Локальный движок цепочек и сценарий STOP](docs/local-outreach.md)
+- [Email-адаптер и локальный SMTP-пилот](docs/local-smtp-pilot.md)
 - [Основной сценарий, схемы и правила обработки исключений](docs/main-scenario.md)
 - [Исходное ТЗ — оригинал DOCX](docs/source/2026-11-12/TR-outreach-bot.docx)
 - [Полный текст исходного документа для чтения на GitHub](docs/source/2026-11-12/TR-outreach-bot.md)
